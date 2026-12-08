@@ -15,7 +15,13 @@
     <a class="brand" href="#/home"><span class="brand-badge">9</span><span>IELTS Writing <strong>Band 9 Studio</strong></span></a>
     <div class="topbar-right">
       <span class="countdown" id="countdown" title="Days until your exam"></span>
-      <button class="icon-btn" id="themeToggle" aria-label="Toggle dark mode" title="Toggle dark mode">☾</button>
+      <label class="visually-hidden" for="themeSelect">Theme</label>
+      <select id="themeSelect" class="select theme-select" aria-label="Choose theme" title="Choose theme">
+        <option value="light">☀ Light</option>
+        <option value="dark">☾ Dark</option>
+        <option value="sepia">📖 Sepia</option>
+        <option value="contrast">◐ High contrast</option>
+      </select>
     </div>
   </header>
 
@@ -30,6 +36,7 @@
   <script src="js/data-guide.js"></script>
   <script src="js/data-task1.js"></script>
   <script src="js/data-task2.js"></script>
+  <script src="js/data-extra.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

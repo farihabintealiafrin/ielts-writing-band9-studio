@@ -25,6 +25,12 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
   }
+  function extend(a, b) {
+    var o = {}, k;
+    for (k in a) o[k] = a[k];
+    if (b) for (k in b) o[k] = b[k];
+    return o;
+  }
   function $(sel, root) { return (root || document).querySelector(sel); }
   function $all(sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); }
 
@@ -36,18 +42,28 @@
   store.drafts = store.drafts || {};
   store.rubric = store.rubric || {};
   store.timer = store.timer || null;
+  store.exTab = store.exTab || {};
+  store.progress = store.progress || {};
+  store.quizStats = store.quizStats || { correct: 0, seen: 0 };
   function saveStore() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); return true; } catch (e) { return false; }
   }
 
   /* ------------------------------------------------------------ theme & countdown */
+  var THEMES = ['light', 'dark', 'sepia', 'contrast'];
   function applyTheme() {
-    document.documentElement.setAttribute('data-theme', store.theme === 'dark' ? 'dark' : 'light');
+    var t = THEMES.indexOf(store.theme) !== -1 ? store.theme : 'light';
+    document.documentElement.setAttribute('data-theme', t);
+    var sel = document.getElementById('themeSelect');
+    if (sel) sel.value = t;
   }
   applyTheme();
-  document.getElementById('themeToggle').addEventListener('click', function () {
-    store.theme = store.theme === 'dark' ? 'light' : 'dark'; saveStore(); applyTheme();
-  });
+  var themeSelect = document.getElementById('themeSelect');
+  if (themeSelect) {
+    themeSelect.addEventListener('change', function () {
+      store.theme = themeSelect.value; saveStore(); applyTheme();
+    });
+  }
 
   function examDate() { return store.examDate || '2026-12-06'; }
   function daysLeft() {
@@ -69,7 +85,7 @@
     { group: 'Start', items: [['#/home', 'Home & 3-day plan'], ['#/blueprint', 'Band 9 Scoring Blueprint'], ['#/rules', 'General Rules']] },
     { group: 'Task 1 — Academic visuals', items: T1.map(function (t) { return ['#/t1/' + t.id, t.nav]; }) },
     { group: 'Task 2 — Essay types', items: T2.map(function (t) { return ['#/t2/' + t.id, t.nav]; }) },
-    { group: 'Toolkit', items: [['#/vocab', 'Collocations, Vocab & Grammar'], ['#/errors', 'Common Errors & Banned Phrases'], ['#/quickref', 'Exam-Day Quick Reference']] },
+    { group: 'Toolkit', items: [['#/vocab', 'Collocations, Vocab & Grammar'], ['#/vocab-quiz', 'Vocabulary Flashcard Quiz'], ['#/errors', 'Common Errors & Banned Phrases'], ['#/quickref', 'Exam-Day Quick Reference']] },
     { group: 'Practice', items: [['#/practice', 'Practice & Self-Grading']] }
   ];
   function renderNav() {
@@ -78,7 +94,9 @@
       html += '<div class="nav-group"><div class="nav-group-title">' + esc(g.group) + '</div>';
       g.items.forEach(function (it, i) {
         var num = (g.group.indexOf('Task') === 0) ? '<span class="nav-num">' + (i + 1) + '</span>' : '';
-        html += '<a class="nav-link" href="' + it[0] + '">' + num + '<span>' + esc(it[1]) + '</span></a>';
+        var progKey = it[0].replace('#/', '');
+        var check = store.progress[progKey] ? '<span class="nav-check" title="Marked as reviewed">✓</span>' : '';
+        html += '<a class="nav-link" href="' + it[0] + '">' + num + '<span>' + esc(it[1]) + '</span>' + check + '</a>';
       });
       html += '</div>';
     });
@@ -134,9 +152,15 @@
       ['#/practice', 'Practice & Self-Grading', 'Timed editor, live word count, rubric, analyser, model comparison.']
     ];
     var d = daysLeft();
+    var allTypes = T1.map(function (t) { return 't1/' + t.id; }).concat(T2.map(function (t) { return 't2/' + t.id; }));
+    var reviewed = allTypes.filter(function (k) { return store.progress[k]; }).length;
+    var pct = Math.round((reviewed / allTypes.length) * 100);
     return '<section class="hero"><p class="kicker" style="color:#dfe6ff">IELTS Academic Writing · Task 1 & Task 2</p>' +
       '<h1>Band 9 Studio</h1><p>Every rule, model answer and checklist you need to aim for Band 8.5–9.0 — self-contained, no tutor required. Your drafts and timers save automatically in this browser.</p>' +
       '<div class="btn-row" style="margin-top:1rem"><a class="btn primary" href="#/practice">Start a timed practice</a><a class="btn" href="#/quickref">Exam-morning cheat sheet</a></div></section>' +
+      '<div class="card" style="margin-bottom:1rem"><div class="btn-row" style="justify-content:space-between;align-items:baseline"><h2 style="margin:0">Your progress</h2><span class="small muted">' + reviewed + ' / ' + allTypes.length + ' types reviewed</span></div>' +
+      '<div class="progress-bar-track" style="margin-top:.6rem"><div class="progress-bar-fill" style="width:' + pct + '%"></div></div>' +
+      '<p class="small muted" style="margin:.5rem 0 0">Open any Task 1 or Task 2 type and click "Mark as reviewed" once you\'ve worked through it.</p></div>' +
       '<div class="grid grid-2">' +
       '<div class="card"><h2>' + esc(countdownText()) + '</h2>' +
       '<p class="muted small">Exam date: <input type="date" id="examDateInput" value="' + esc(examDate()) + '" class="select" style="width:auto;display:inline-block"></p>' +
@@ -188,62 +212,108 @@
     return html;
   }
 
+  function reviewToggleHtml(task, item) {
+    var key = task + '/' + item.id, on = !!store.progress[key];
+    return '<button class="btn small" id="reviewBtn" data-key="' + key + '" aria-pressed="' + on + '">' + (on ? '✓ Marked as reviewed' : 'Mark as reviewed') + '</button>';
+  }
+  function bindReviewToggle() {
+    var b = $('#reviewBtn'); if (!b) return;
+    b.addEventListener('click', function () {
+      var key = b.getAttribute('data-key');
+      store.progress[key] = !store.progress[key]; saveStore();
+      b.setAttribute('aria-pressed', !!store.progress[key]);
+      b.textContent = store.progress[key] ? '✓ Marked as reviewed' : 'Mark as reviewed';
+      renderNav(); markActive(location.hash);
+    });
+  }
+  function exampleTabsHtml(item) {
+    if (!item.example2) return '';
+    var cur = store.exTab[item.id] === 'b' ? 'b' : 'a';
+    return '<div class="btn-row example-tabs" role="tablist" aria-label="Choose example">' +
+      '<button class="btn small" data-ex="a" aria-pressed="' + (cur !== 'b') + '">Example A</button>' +
+      '<button class="btn small" data-ex="b" aria-pressed="' + (cur === 'b') + '">Example B (extra practice example)</button></div>';
+  }
+  function bindExampleTabs(item) {
+    $all('[data-ex]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        store.exTab[item.id] = b.getAttribute('data-ex'); saveStore(); route();
+      });
+    });
+  }
+  var LAST_T1_PARAGRAPHS = null;
   function pageT1(item) {
-    var idx = T1.indexOf(item), n = countWords(modelText('t1', item));
+    var idx = T1.indexOf(item);
+    var ex = (store.exTab[item.id] === 'b' && item.example2) ? item.example2 : null;
+    var prompt = ex ? ex.prompt : item.prompt, visual = ex ? ex.visual : item.visual;
+    var outliers = ex && ('outliers' in ex) ? ex.outliers : item.outliers;
+    var paragraphs = ex ? ex.paragraphs : item.paragraphs;
+    var collocations = (ex && ex.collocations) ? ex.collocations : item.collocations;
+    var starters = (ex && ex.starters) ? ex.starters : item.starters;
+    LAST_T1_PARAGRAPHS = paragraphs;
+    var n = countWords(modelText('t1', { paragraphs: paragraphs }));
     var html = '<p class="kicker">Task 1 · Type ' + (idx + 1) + ' of ' + T1.length + '</p><h1>' + esc(item.title) + '</h1>' +
-      '<p class="lead">Focus: ' + esc(item.focus) + '</p>' + examPromptT1(item) + visualFigure(item);
+      '<div class="btn-row" style="justify-content:space-between;align-items:center;margin:.3rem 0 .8rem"><p class="lead" style="margin:0">Focus: ' + esc(item.focus) + '</p>' + reviewToggleHtml('t1', item) + '</div>' +
+      exampleTabsHtml(item) + examPromptT1({ prompt: prompt }) + visualFigure({ visual: visual });
     html += '<div class="card"><h2>1 · Step-by-step analysis</h2><ol class="steps">' + item.strategy.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>' +
       '<div class="callout"><h3>Grouping strategy</h3><p>' + esc(item.grouping) + '</p></div>' +
-      (item.outliers ? '<div class="callout warn"><h3>Outliers, exceptions & irregular values</h3><p>' + esc(item.outliers) + '</p></div>' : '') + '</div>';
+      (outliers ? '<div class="callout warn"><h3>Outliers, exceptions & irregular values</h3><p>' + esc(outliers) + '</p></div>' : '') + '</div>';
     html += '<div class="card"><div class="model-toolbar"><h2 style="margin:0">2 · Band 9 model answer</h2><div class="btn-row">' + wcTag(n, 't1') +
       '<button class="btn small" data-mode="clean" aria-pressed="true">Clean</button><button class="btn small" data-mode="annotated" aria-pressed="false">Annotated</button></div></div>' +
-      '<div id="modelClean" class="model-answer">' + item.paragraphs.map(function (p, pi) {
+      '<div id="modelClean" class="model-answer">' + paragraphs.map(function (p, pi) {
         return '<p data-p="' + pi + '">' + p.sentences.map(function (s, si) { return '<span class="sent" data-p="' + pi + '" data-s="' + si + '" tabindex="0">' + esc(s.s) + '</span>'; }).join(' ') + '</p><div class="sentence-note" id="note-' + pi + '"></div>';
       }).join('') + '<p class="small muted" style="font-family:var(--font)">Tip: click any sentence to see why it scores highly.</p></div>' +
-      '<div id="modelAnnotated" hidden>' + item.paragraphs.map(function (p) {
+      '<div id="modelAnnotated" hidden>' + paragraphs.map(function (p) {
         return '<div class="annotated-block"><div class="ab-label">' + esc(p.label) + '</div>' + p.sentences.map(function (s) {
           return '<div class="annotated-row"><div class="ar-s">' + esc(s.s) + '</div><div class="ar-n">' + esc(s.n) + '</div></div>';
         }).join('') + '</div>';
       }).join('') + '</div></div>';
-    html += '<div class="grid grid-2"><div class="card"><h2>3 · Task-specific collocations</h2>' + collocList(item.collocations, 'p', 'ex') + '</div>' +
-      '<div class="card"><h2>Sentence starters</h2><ul class="colloc-list">' + item.starters.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul></div></div>';
-    html += pager('t1', idx);
+    html += '<div class="grid grid-2"><div class="card"><h2>3 · Task-specific collocations</h2>' + collocList(collocations, 'p', 'ex') + '</div>' +
+      '<div class="card"><h2>Sentence starters</h2><ul class="colloc-list">' + starters.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ul></div></div>';
+    html += pager('t1', idx, ex ? '__b' : '');
     return html;
   }
 
   function pageT2(item) {
-    var idx = T2.indexOf(item), n = countWords(modelText('t2', item));
-    var html = '<p class="kicker">Task 2 · Type ' + (idx + 1) + ' of ' + T2.length + '</p><h1>' + esc(item.title) + '</h1>' + examPromptT2(item);
+    var idx = T2.indexOf(item);
+    var ex = (store.exTab[item.id] === 'b' && item.example2) ? item.example2 : null;
+    var prompt = ex ? ex.prompt : item.prompt;
+    var blueprint = ex ? ex.blueprint : item.blueprint;
+    var paragraphs = ex ? ex.paragraphs : item.paragraphs;
+    var rationale = ex ? ex.rationale : item.rationale;
+    var n = countWords(modelText('t2', { paragraphs: paragraphs }));
+    var html = '<p class="kicker">Task 2 · Type ' + (idx + 1) + ' of ' + T2.length + '</p>' +
+      '<div class="btn-row" style="justify-content:space-between;align-items:center"><h1 style="margin:0">' + esc(item.title) + '</h1>' + reviewToggleHtml('t2', item) + '</div>' +
+      exampleTabsHtml(item) + examPromptT2({ prompt: prompt });
     html += '<div class="grid grid-2"><div class="card"><h2>How to recognise it</h2><p>' + esc(item.howToRecognise) + '</p></div>' +
       '<div class="card"><h2>What the examiner wants</h2><ul class="clean">' + item.whatExaminerWants.map(function (w) { return '<li>' + esc(w) + '</li>'; }).join('') + '</ul></div></div>';
-    html += '<div class="card"><h2>1 · Paragraph-by-paragraph blueprint</h2><div class="grid grid-2">' + item.blueprint.map(function (b) {
+    html += '<div class="card"><h2>1 · Paragraph-by-paragraph blueprint</h2><div class="grid grid-2">' + blueprint.map(function (b) {
       return '<div class="callout"><h4>' + esc(b.para) + '</h4><ul class="clean small">' + b.plan.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div>';
     }).join('') + '</div></div>';
     html += '<div class="card"><div class="model-toolbar"><h2 style="margin:0">2 · Band 9 model essay</h2><div class="btn-row">' + wcTag(n, 't2') +
       '<button class="btn small" data-mode="clean" aria-pressed="true">Clean</button><button class="btn small" data-mode="annotated" aria-pressed="false">Annotated</button></div></div>' +
-      '<div id="modelClean" class="model-answer">' + item.paragraphs.map(function (p) { return '<p>' + esc(p.text) + '</p>'; }).join('') + '</div>' +
-      '<div id="modelAnnotated" hidden>' + item.paragraphs.map(function (p) {
+      '<div id="modelClean" class="model-answer">' + paragraphs.map(function (p) { return '<p>' + esc(p.text) + '</p>'; }).join('') + '</div>' +
+      '<div id="modelAnnotated" hidden>' + paragraphs.map(function (p) {
         return '<div class="annotated-block"><div class="ab-label">' + esc(p.label) + '</div><div class="annotated-row" style="grid-template-columns:1fr"><div class="ar-s">' + esc(p.text) + '</div></div><ul class="para-notes">' +
           p.notes.map(function (nn) { return '<li><span class="crit ' + nn.c + '">' + nn.c + '</span><span>' + esc(nn.t) + '</span></li>'; }).join('') + '</ul></div>';
       }).join('') + '</div></div>';
     html += '<div class="card"><h2>3 · Why this is Band 9 — criterion by criterion</h2><ul class="para-notes">' +
-      ['TR', 'CC', 'LR', 'GRA'].map(function (k) { return '<li><span class="crit ' + k + '">' + k + '</span><span>' + esc(item.rationale[k]) + '</span></li>'; }).join('') + '</ul></div>';
+      ['TR', 'CC', 'LR', 'GRA'].map(function (k) { return '<li><span class="crit ' + k + '">' + k + '</span><span>' + esc(rationale[k]) + '</span></li>'; }).join('') + '</ul></div>';
     html += '<div class="grid grid-2"><div class="card"><h2>4 · Essay-type phrasing</h2><ul class="colloc-list">' + item.phrases.map(function (p) {
       return '<li><strong>' + esc(p.p) + '</strong><span class="ex">' + esc(p.use) + '</span></li>';
     }).join('') + '</ul></div><div class="card"><h2>Pitfalls that cap this essay type</h2><ul class="clean">' + item.pitfalls.map(function (p) { return '<li>' + esc(p) + '</li>'; }).join('') + '</ul></div></div>';
-    html += pager('t2', idx);
+    html += pager('t2', idx, ex ? '__b' : '');
     return html;
   }
 
-  function pager(task, idx) {
+  function pager(task, idx, variantSuffix) {
     var list = task === 't1' ? T1 : T2, prev = list[idx - 1], next = list[idx + 1], id = list[idx].id;
     return '<div class="btn-row" style="justify-content:space-between;margin-top:1.5rem">' +
       (prev ? '<a class="btn" href="#/' + task + '/' + prev.id + '">← ' + esc(prev.nav) + '</a>' : '<span></span>') +
-      '<a class="btn primary" href="#/practice/' + task + '/' + id + '">Practise this prompt (timed) →</a>' +
+      '<a class="btn primary" href="#/practice/' + task + '/' + id + (variantSuffix || '') + '">Practise this prompt (timed) →</a>' +
       (next ? '<a class="btn" href="#/' + task + '/' + next.id + '">' + esc(next.nav) + ' →</a>' : '<span></span>') + '</div>';
   }
 
-  function bindModelToggle(item) {
+  function bindModelToggle(paragraphs) {
     $all('[data-mode]').forEach(function (b) {
       b.addEventListener('click', function () {
         var annotated = b.getAttribute('data-mode') === 'annotated';
@@ -251,7 +321,7 @@
         $all('[data-mode]').forEach(function (x) { x.setAttribute('aria-pressed', x === b ? 'true' : 'false'); });
       });
     });
-    if (!item || !item.paragraphs[0].sentences) return;
+    if (!paragraphs || !paragraphs[0].sentences) return;
     function show(span) {
       var pi = +span.getAttribute('data-p'), si = +span.getAttribute('data-s');
       var wasActive = span.classList.contains('active');
@@ -259,7 +329,7 @@
       $all('.sentence-note').forEach(function (n) { n.innerHTML = ''; });
       if (wasActive) return;
       span.classList.add('active');
-      $('#note-' + pi).innerHTML = '<div class="callout"><strong>' + esc(item.paragraphs[pi].label) + ':</strong> ' + esc(item.paragraphs[pi].sentences[si].n) + '</div>';
+      $('#note-' + pi).innerHTML = '<div class="callout"><strong>' + esc(paragraphs[pi].label) + ':</strong> ' + esc(paragraphs[pi].sentences[si].n) + '</div>';
     }
     $all('.sent').forEach(function (s) {
       s.addEventListener('click', function () { show(s); });
@@ -314,6 +384,52 @@
     });
   }
 
+  /* ------------------------------------------------------------ vocabulary flashcard quiz */
+  function buildQuizDeck() {
+    var deck = [];
+    G.vocab.forEach(function (sec) {
+      sec.groups.forEach(function (g) {
+        g.items.forEach(function (it) { deck.push({ p: it.p, ex: it.ex, note: it.note, section: sec.title }); });
+      });
+    });
+    for (var i = deck.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var tmp = deck[i]; deck[i] = deck[j]; deck[j] = tmp; }
+    return deck;
+  }
+  var QUIZ = null;
+  function pageVocabQuiz() {
+    if (!QUIZ) QUIZ = { deck: buildQuizDeck(), i: 0, flipped: false };
+    if (!QUIZ.deck.length) return '<p class="kicker">Toolkit</p><h1>Vocabulary Flashcard Quiz</h1><p class="muted">No vocabulary items found.</p>';
+    if (QUIZ.i >= QUIZ.deck.length) QUIZ.i = 0;
+    var card = QUIZ.deck[QUIZ.i], stats = store.quizStats;
+    return '<p class="kicker">Toolkit</p><h1>Vocabulary Flashcard Quiz</h1>' +
+      '<p class="muted">Self-test the collocations bank — think of the example or meaning before you flip the card. "Review again" puts a card back into the deck for another pass; "Got it" moves on.</p>' +
+      '<p class="small muted">Card ' + (QUIZ.i + 1) + ' of ' + QUIZ.deck.length + ' · Session score: ' + stats.correct + ' / ' + stats.seen + '</p>' +
+      '<div class="flashcard"><div class="fc-tag">' + esc(card.section) + '</div><div class="fc-front">' + esc(card.p) + '</div>' +
+      (QUIZ.flipped ? '<div class="fc-back">' + esc(card.ex) + (card.note ? ' <span class="tag">' + esc(card.note) + '</span>' : '') + '</div>' : '') + '</div>' +
+      '<div class="btn-row" style="justify-content:center;margin-top:1rem">' +
+      (!QUIZ.flipped ? '<button class="btn primary" id="flipBtn">Flip card</button>' : '<button class="btn" id="againBtn">Review again</button><button class="btn primary" id="gotItBtn">Got it →</button>') +
+      '<button class="btn small" id="shuffleBtn" title="Reshuffle the whole deck">Reshuffle deck</button></div>';
+  }
+  function bindVocabQuiz() {
+    var flip = $('#flipBtn'); if (flip) flip.addEventListener('click', function () { QUIZ.flipped = true; route(); });
+    var again = $('#againBtn');
+    if (again) again.addEventListener('click', function () {
+      var card = QUIZ.deck.splice(QUIZ.i, 1)[0]; QUIZ.deck.push(card);
+      QUIZ.flipped = false; store.quizStats.seen++; saveStore();
+      if (QUIZ.i >= QUIZ.deck.length) QUIZ.i = 0;
+      route();
+    });
+    var got = $('#gotItBtn');
+    if (got) got.addEventListener('click', function () {
+      store.quizStats.seen++; store.quizStats.correct++; saveStore();
+      QUIZ.i++; QUIZ.flipped = false;
+      if (QUIZ.i >= QUIZ.deck.length) QUIZ.i = 0;
+      route();
+    });
+    var shuffle = $('#shuffleBtn');
+    if (shuffle) shuffle.addEventListener('click', function () { QUIZ.deck = buildQuizDeck(); QUIZ.i = 0; QUIZ.flipped = false; route(); });
+  }
+
   function pageErrors() {
     var html = '<p class="kicker">Section 6</p><h1>Common Errors & Overused Phrases</h1>' +
       '<p class="lead">These are the habits that cap otherwise strong writers at Band 6–7. Each one comes with the reason it costs marks, a Band 6–7 example, and a Band 9 rewrite.</p>' +
@@ -347,14 +463,47 @@
   /* ------------------------------------------------------------ practice */
   var RUBRIC = G.rubric;
 
+  function variantItem(base, variant) {
+    if (!variant) return base;
+    if (variant === 'b' && base.example2) return extend(base, base.example2);
+    var fm = /^f(\d+)$/.exec(variant);
+    if (fm && base.fresh && base.fresh[+fm[1]]) {
+      var f = base.fresh[+fm[1]];
+      return extend(base, { prompt: f.prompt, visual: f.visual || base.visual });
+    }
+    return base;
+  }
+  function variantLabel(task, base, variant) {
+    var root = (task === 't1' ? 'Task 1 · ' : 'Task 2 · ') + base.nav;
+    if (variant === 'b') return root + ' (Example B)';
+    var fm = /^f(\d+)$/.exec(variant || '');
+    if (fm) return root + ' — Fresh prompt ' + (+fm[1] + 1) + ' (unseen)';
+    return root;
+  }
   function allPrompts() {
-    return T1.map(function (t) { return { key: 't1/' + t.id, task: 't1', item: t, label: 'Task 1 · ' + t.nav }; })
-      .concat(T2.map(function (t) { return { key: 't2/' + t.id, task: 't2', item: t, label: 'Task 2 · ' + t.nav }; }));
+    var out = [];
+    function pushList(task, list) {
+      list.forEach(function (t) {
+        var baseKey = task + '/' + t.id;
+        out.push({ key: baseKey, baseKey: baseKey, task: task, item: t, label: variantLabel(task, t, null) });
+        if (t.example2) out.push({ key: baseKey + '__b', baseKey: baseKey, task: task, item: variantItem(t, 'b'), label: variantLabel(task, t, 'b') });
+        (t.fresh || []).forEach(function (f, i) {
+          var v = 'f' + i;
+          out.push({ key: baseKey + '__' + v, baseKey: baseKey, task: task, item: variantItem(t, v), label: variantLabel(task, t, v) });
+        });
+      });
+    }
+    pushList('t1', T1); pushList('t2', T2);
+    return out;
   }
   function promptByKey(key) {
-    var p = key ? key.split('/') : [];
-    var item = findItem(p[0], p[1]);
-    return item ? { key: key, task: p[0], item: item, label: (p[0] === 't1' ? 'Task 1 · ' : 'Task 2 · ') + item.nav } : null;
+    if (!key) return null;
+    var slash = key.indexOf('/'); if (slash < 0) return null;
+    var task = key.slice(0, slash), rest = key.slice(slash + 1);
+    var mm = /^(.+?)(?:__(b|f\d+))?$/.exec(rest); if (!mm) return null;
+    var base = findItem(task, mm[1]); if (!base) return null;
+    var variant = mm[2], baseKey = task + '/' + mm[1];
+    return { key: key, baseKey: baseKey, task: task, item: variantItem(base, variant), label: variantLabel(task, base, variant) };
   }
 
   function fmtTime(sec) {
@@ -710,7 +859,7 @@
       '<div class="pane"><h4>Band 9 model <span class="tag good">' + mn + ' words</span></h4>' + esc(model) + '</div></div>' +
       '<div class="card"><div class="model-toolbar"><h3 style="margin:0">Key phrases for this prompt</h3><span class="tag primary">' + used + ' / ' + phrases.length + ' used</span></div><ul class="phrase-check">' + list + '</ul>' +
       '<p class="small muted">Comparison questions to ask yourself: Did I group the information the same way? Is my overview/position as clear? Where did the model compare or explain where I only described? Which sentence of mine would an examiner find hardest to read?</p>' +
-      '<a class="btn small" href="#/' + pr.key + '">Open the full annotated model →</a></div>';
+      '<a class="btn small" href="#/' + (pr.baseKey || pr.key) + '">Open the full annotated model →</a></div>';
   }
 
   window.addEventListener('beforeunload', function () {
@@ -738,6 +887,7 @@
       case 't1': item = findItem('t1', parts[1]); if (item) html = pageT1(item); break;
       case 't2': item = findItem('t2', parts[1]); if (item) html = pageT2(item); break;
       case 'vocab': html = pageVocab(); break;
+      case 'vocab-quiz': html = pageVocabQuiz(); break;
       case 'errors': html = pageErrors(); break;
       case 'quickref': html = pageQuickRef(); break;
       case 'practice':
@@ -751,9 +901,10 @@
     window.scrollTo(0, 0);
     var title = (view.querySelector('h1') || {}).textContent;
     document.title = (title ? title + ' · ' : '') + 'IELTS Writing Band 9 Studio';
-    if (parts[0] === 't1' && item) bindModelToggle(item);
-    if (parts[0] === 't2' && item) bindModelToggle(null);
+    if (parts[0] === 't1' && item) { bindModelToggle(LAST_T1_PARAGRAPHS); bindReviewToggle(); bindExampleTabs(item); }
+    if (parts[0] === 't2' && item) { bindModelToggle(null); bindReviewToggle(); bindExampleTabs(item); }
     if (parts[0] === 'vocab') bindVocab();
+    if (parts[0] === 'vocab-quiz') bindVocabQuiz();
     if (parts[0] === 'errors') bindJumps();
     var dateInput = $('#examDateInput');
     if (dateInput) dateInput.addEventListener('change', function () { if (dateInput.value) { store.examDate = dateInput.value; saveStore(); renderCountdown(); route(); } });
